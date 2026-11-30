@@ -225,6 +225,10 @@ class DayView(discord.ui.View):
     async def extend(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.session.request_extend(interaction)
 
+    @discord.ui.button(label="次へ進む(GM)", style=discord.ButtonStyle.primary, emoji="⏭️")
+    async def go_next(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.session.press_next(interaction)
+
 
 class COView(discord.ui.View):
     """CO一覧の下に出る、ワンタップのCOボタン。"""
@@ -252,6 +256,18 @@ class COView(discord.ui.View):
         await self.session.open_report_menu(interaction)
 
 
+class NextView(discord.ui.View):
+    """段階の終わりに出る「次へ進む」。GM(いないときは主催者)だけが押せる。"""
+
+    def __init__(self, session):
+        super().__init__(timeout=None)
+        self.session = session
+
+    @discord.ui.button(label="次へ進む", style=discord.ButtonStyle.primary, emoji="⏭️")
+    async def go_next(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.session.press_next(interaction)
+
+
 class JumpView(discord.ui.View):
     """投票中の「次に投票する」ボタン。押した順に、席順より先に回ってくる。"""
 
@@ -262,6 +278,10 @@ class JumpView(discord.ui.View):
     @discord.ui.button(label="次に投票する(割り込み)", style=discord.ButtonStyle.danger, emoji="🙋")
     async def jump(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.session.request_jump(interaction)
+
+    @discord.ui.button(label="投票を締め切る(GM)", style=discord.ButtonStyle.secondary, emoji="⏹️")
+    async def close_vote(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.session.request_close_vote(interaction)
 
 
 class ConfirmVoteView(discord.ui.View):
