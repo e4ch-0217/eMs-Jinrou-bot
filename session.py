@@ -17,8 +17,6 @@ from handlers import Handlers
 import note_rules as NR
 from roles import ATTACKERS, ROLES, SURVEY_ROLES, WOLF_CHAT_ROLES
 
-from views import NextView
-
 SECRET_NOTICE = "👀 天国から見えてますよ。ここでの発言は、天国にも出ます。"   # 密談の部屋の最初に書く
 from collections import Counter
 from views import (COView, CloseNowView, WordVoteView, SpectateView, ConfirmVoteView, DayView, GameView, HopeView, JumpView, NightView,
@@ -86,14 +84,6 @@ class Session(Handlers):
         # 昼・投票
         self.skip_votes: set[int] = set()
         self.skip_event = asyncio.Event()
-        # 進行(GM)。GMは主催者が指名する。GMは参加者にはなれない
-        self.gm_id: int | None = None
-        self.gm_name = ""
-        self.gm_volunteers: dict[int, str] = {}   # 募集中に「GMやりたい」を押した人(uid -> 名前)
-        self.advance_event = asyncio.Event()      # GMの「次へ進む」
-        self.vote_closed = False                  # GMの「投票を締め切る」
-        self.gated = False                        # 通常の人狼だけ、段階の終わりにGMが押す
-        self.morning_notes: list[str] = []        # 朝の発表に出す(猫又の道連れなど)
         self.ext_votes: set[int] = set()
         self.ext_used = 0
         self.ext_pending = False
@@ -252,9 +242,6 @@ class Session(Handlers):
             embed.add_field(name=f"モード: {g.preview_mode().value}", value=text, inline=False)
         else:
             embed.add_field(name="モード", value=f"{MIN_PLAYERS}人以上で開始できます。", inline=False)
-        gm_text = f"{self.gm_name}(進行専門。参加はしません)" if self.gm_id is not None else "なし(主催者が進めます)"
-        volunteers = "、".join(self.gm_volunteers.values()) or "なし"
-        embed.add_field(name="GM", value=f"{gm_text}\nGMやりたい: {volunteers}", inline=False)
         embed.add_field(
             name="参加費・VC",
             value=f"参加費 {fee}pt(残高が足りない人は免除)\nゲームVC: {self.vc.mention}(全員が入っている必要があります)",
@@ -270,9 +257,6 @@ class Session(Handlers):
         if absent:
             await interaction.followup.send(
                 "⚠️ 次の人がゲームVCに入っていません: " + "、".join(absent), ephemeral=True)
-            return
-        if self.gm_id is not None and g.preview_mode() == Mode.FULL and not self.present(self.gm_id):
-            await interaction.followup.send("⚠️ GMがゲームVCに入っていません。", ephemeral=True)
             return
         err = g.begin()
         if err:
@@ -414,19 +398,28 @@ class Session(Handlers):
             elif g.one_night:
                 g.day = 1
                 await self.night()
-                await self.deep_night()                      # 襲撃された人の遺言と死亡
-                await self.morning()                         # 朝の発表
+                await self.morning()                         # 襲撃された人の死亡とアナウンス
                 if self.finished:
                     return                                   # 夜明けの突然死で、もう終わっている
                 executed = await self.day_and_vote()
                 winner = g.one_night_winner(executed)
             else:
-                self.gated = True
                 g.day = 1
                 await self.first_night()
-                winner = await self.normal_loop()
-                if self.finished:
-                    return                                   # 途中で解散・終了した
+                winner = None
+                while winner is None:
+                    await self.day_and_vote()
+                    winner = g.check_winner()
+                    if winner:
+                        break
+                    await self.night()
+                    await self.morning()
+                    if self.finished:
+                        return                               # 夜明けの突然死で、もう終わっている
+                    winner = g.check_winner()
+                    if winner:
+                        break
+                    g.day += 1
             await self.finish(winner)
         except asyncio.CancelledError:
             if self.ending_early:
@@ -516,7 +509,6 @@ class Session(Handlers):
                 color=discord.Color.dark_blue()))
             await asyncio.sleep(C.FIRST_NIGHT_SECONDS)
         self.in_first_night = False
-        await self.gate("🌙 初日の夜が終わりました", "次は深夜です。")
 
     async def setup_pact_channels(self) -> None:
         """今夜結ばれた盟約ごとに、盟約者と盟約先だけの部屋を作る。盟約先が変わったら、部屋の相手を付け替える。"""
@@ -595,7 +587,6 @@ class Session(Handlers):
         await self.reveal_night_replies()
         await self.post_night_log(res)
         await asyncio.sleep(C.RESULT_DELAY)
-        await self.gate("🌙 夜が終わりました", "次は深夜です。")
 
     async def post_wolf_attack(self, res, real_votes: dict) -> None:
         """人狼の巣に、襲撃先がどう決まったかを書く(多数決・同数・棄権)。"""
@@ -669,135 +660,50 @@ class Session(Handlers):
                 lines.append(f"🃏 {g.players[uid].name} の一言: {note}")
         await self.to_heaven("\n".join(lines))
 
-    # ================================================================
-    # 進行: 段階の終わりに、GM(いないときは主催者)が「次へ進む」を押す
-    # ================================================================
-    def can_advance(self, uid: int) -> bool:
-        if self.gm_id is not None:
-            return uid == self.gm_id
-        return uid == self.game.host_id
-
-    async def press_next(self, interaction: discord.Interaction) -> None:
-        if not self.started or self.finished or not self.can_advance(interaction.user.id):
-            await interaction.response.send_message("進められるのは、GM(いないときは主催者)だけです。", ephemeral=True)
-            return
-        self.advance_event.set()
-        self.skip_event.set()
-        await interaction.response.send_message("次へ進みます。", ephemeral=True)
-
-    async def request_close_vote(self, interaction: discord.Interaction) -> None:
-        if not self.can_advance(interaction.user.id):
-            await interaction.response.send_message("投票を締め切れるのは、GM(いないときは主催者)だけです。", ephemeral=True)
-            return
-        self.vote_closed = True
-        await interaction.response.send_message("投票を締め切ります(いまの人の投票が終わったら)。", ephemeral=True)
-
-    async def gate(self, title: str, desc: str) -> None:
-        """段階の終わりに、GM(いないときは主催者)の「次へ進む」を待つ。通常の人狼以外では何もしない。"""
-        if not self.gated or self.finished:
-            return
-        who = f"GM({self.gm_name})" if self.gm_id is not None else "主催者"
-        self.advance_event.clear()
-        msg = await self.channel.send(embed=discord.Embed(
-            title=title, description=f"{desc}\n\n👉 {who}が「次へ進む」を押してください。",
-            color=discord.Color.greyple()), view=NextView(self))
-        await self.advance_event.wait()
-        with contextlib.suppress(discord.HTTPException):
-            await msg.edit(view=None)
-
-    def set_gm(self, uid: int | None, name: str = "") -> None:
-        """GMを決める(募集中だけ)。GMは参加者にはなれないので、参加者なら外す。"""
-        self.gm_id, self.gm_name = uid, name
-        if uid is not None:
-            self.gm_volunteers.pop(uid, None)
-            if uid in self.game.players:
-                self.game.remove_player(uid)
-
-    async def dissolve(self, reason: str) -> None:
-        """GMが抜けたなど、続けられなくなったら解散する。参加費は返す。"""
-        self.refund()
-        self.finished = True
-        self.game.phase = Phase.ENDED
-        await self.stop_task_for_end()
-        with contextlib.suppress(discord.HTTPException):
-            await self.channel.send(f"⚠️ {reason}ゲームを解散します。参加費は返金されます。\n" + self.close_note(),
-                                    view=CloseNowView(self))
-
-    def night_public_text(self, res) -> str:
-        """深夜に全体へ出す、夜の行動の発表(占いの結果などは出さない)。"""
-        g = self.game
-        if res is None:
-            return "初日の夜は、襲撃はありません。"
-        lines = []
-        if res.skipped:
-            lines.append("🌙 能ある人狼の効果で、今夜は襲撃なし")
-        elif res.attack_target is not None:
-            lines.append(f"🐺 襲撃先: {g.players[res.attack_target].name}")
-        if res.guard_target is not None:
-            lines.append(f"🛡️ 護衛先: {g.players[res.guard_target].name}")
-        if res.greedy_target is not None:
-            lines.append(f"⚔️ 強欲な人狼の追加の襲撃先: {g.players[res.greedy_target].name}")
-        if res.gj:
-            lines.append("✨ 護衛成功(GJ)!")
-        lines.append("結果: " + ("、".join(f"{g.players[v].name} が襲撃されました" for v in res.victims)
-                                if res.victims else "犠牲者なし"))
-        return "\n".join(lines)
-
-    async def deep_night(self) -> None:
-        """深夜: 夜の行動の発表 → 襲撃された人の遺言 → 死亡(猫又の道連れも)。"""
-        g = self.game
-        g.phase = Phase.DAY
-        res = self.last_night
-        await self.apply_voice("silent")
-        victims = list(res.victims) if res else []
-        if self.gated:
-            await self.channel.send(embed=discord.Embed(
-                title=f"🌌 {g.day}日目の深夜", description=self.night_public_text(res),
-                color=discord.Color.dark_purple()))
-        silenced = bool(victims) and any(x.role == "静かな人狼" and x.alive for x in g.players.values())
-        if victims and silenced:
-            await self.channel.send("🤫 静かな人狼がいるため、襲撃された人は遺言ができません。")
-            await asyncio.sleep(C.MORNING_SECONDS)
-        elif victims:
-            await self.channel.send(f"襲撃された人は、順に遺言ができます(各{C.VICTIM_WILL_SECONDS}秒)。")
-            for v in victims:
-                if g.players[v].alive:
-                    await self.speak(v, C.VICTIM_WILL_SECONDS, after="silent")
-        else:
-            await asyncio.sleep(C.MORNING_SECONDS)
-        follows = [(v, t) for v in victims if (t := self.pick_nekomata_target(v, "attack")) is not None]
-        for v in victims:
-            if g.players[v].alive:
-                await self.kill(v)
-        for v, t in follows:
-            if g.players[t].alive:
-                self.morning_notes.append(
-                    f"🐱 猫又 **{g.players[v].name}** の道連れで、**{g.players[t].name}** も死亡しました。")
-            await self.nekomata_follow(v, t)
-        await self.gate("🌌 深夜が終わりました", "次は朝です。")
-
     async def morning(self) -> None:
-        """朝: 前の夜に死んだ人など、全体に共有してよい情報をまとめて発表する。"""
         g = self.game
         g.phase = Phase.DAY
         res = self.last_night
+        await self.apply_voice("silent")                  # 遺言の人以外は、昼の議論が始まるまで話せない
         victims = list(res.victims) if res else []
         # 次の朝までVCに戻らなかった人(襲撃された人は除く)
         gone = [uid for uid in list(self.absent) if uid not in victims
                 and g.players[uid].alive and not self.present(uid)]
-        if victims:
-            names = "、".join(f"**{g.players[v].name}**" for v in victims)
-            desc = f"昨夜、{names} が無残な死体で発見されました。"
+        silenced = bool(victims) and any(x.role == "静かな人狼" and x.alive for x in g.players.values())
+        names = "、".join(f"**{g.players[v].name}**" for v in victims)
+        if victims and silenced:
+            desc = f"昨夜、{names} が襲撃されました。\n🤫 静かな人狼がいるため、遺言はありません。"
+        elif victims:
+            desc = (f"昨夜、{names} が襲撃されました。\n"
+                    f"({C.VICTIM_WILL_SECONDS}秒ずつ、進行に関係ないことだけ話せます)")
         else:
             desc = "昨夜は誰も犠牲になりませんでした。"
-        for note in self.morning_notes:
-            desc += "\n" + note
-        self.morning_notes = []
+        # 猫又の道連れは、この朝の発表に一緒に出す
+        follows = []
+        for v in victims:
+            t = self.pick_nekomata_target(v, "attack")
+            if t is not None:
+                follows.append((v, t))
+                desc += f"\n🐱 猫又 **{g.players[v].name}** の道連れで、**{g.players[t].name}** も死亡しました。"
         if gone:
             desc += "\n\n🔌 次の朝までVCに戻らなかったため、**突然死**になりました: " + \
                     "、".join(g.players[u].name for u in gone)
         await self.channel.send(embed=discord.Embed(
-            title=f"☀️ {g.day}日目の朝", description=desc, color=discord.Color.gold()))
+            title="☀️ おはようございます", description=desc, color=discord.Color.gold()))
+        if victims:
+            if silenced:
+                await asyncio.sleep(C.MORNING_SECONDS)    # 遺言なしのとき、発表を読む間
+            else:
+                for v in victims:                         # 襲撃された人が、順に遺言
+                    if g.players[v].alive:
+                        await self.speak(v, C.VICTIM_WILL_SECONDS, after="silent")
+            for v in victims:
+                if g.players[v].alive:
+                    await self.kill(v)
+            for v, t in follows:
+                await self.nekomata_follow(v, t)
+        else:
+            await asyncio.sleep(C.MORNING_SECONDS)
         for uid in gone:
             nights = self.absent.pop(uid, None)
             p = g.players[uid]
@@ -812,56 +718,11 @@ class Session(Handlers):
                 self.absent.pop(uid, None)
         if gone:
             await self.check_outcome()
-        await self.gate("☀️ 朝が終わりました", "次は昼です。")
-
-    async def day_explain(self) -> None:
-        """昼の始まり: 昼の流れを説明する。"""
-        g = self.game
-        g.phase = Phase.DAY
-        secs = ceil_to_30(len(g.alive_players()) * C.DISCUSSION_PER_PLAYER)
-        await self.channel.send(embed=discord.Embed(
-            title=f"🌞 {g.day}日目の昼が始まりました",
-            description=("・議論は、自由に話してください(順番はありません)。\n"
-                         f"・議論の目安は {secs // 60}分{secs % 60:02d}秒です。時間が来ても、自動では進みません。\n"
-                         "・投票へは、「投票へ進む(過半数)」か、GMの「次へ進む」で進みます。\n"
-                         f"・延長は1分を{C.EXTEND_MAX}回まで(過半数で)できます。"),
-            color=discord.Color.gold()))
-        await self.gate("🌞 昼開始の説明が終わりました", "次は議論です。")
-
-    async def normal_loop(self) -> str | None:
-        """通常の人狼の進行: 深夜 → 朝 → 昼開始 → 議論 → 投票 → 日没 → 夜 を繰り返す。"""
-        g = self.game
-        while True:
-            await self.deep_night()
-            if self.finished:
-                return None
-            if (winner := g.check_winner()):
-                return winner
-            await self.morning()
-            if self.finished:
-                return None
-            if (winner := g.check_winner()):
-                return winner
-            await self.day_explain()
-            await self.discussion()
-            executed = await self.vote()
-            await self.gate("🗳️ 投票が終わりました", "次は日没です。")
-            await self.sunset(executed)
-            if self.finished:
-                return None
-            if (winner := g.check_winner()):
-                return winner
-            g.day += 1
-            await self.night()
-            if self.finished:
-                return None
 
     # ---------- 昼 ----------
     async def day_and_vote(self) -> int | None:
         await self.discussion()
-        executed = await self.vote()
-        await self.sunset(executed)
-        return executed
+        return await self.vote()
 
     async def new_co_panel(self) -> None:
         """昼の始まりに、CO一覧とCOボタンを置き直す。"""
@@ -891,42 +752,29 @@ class Session(Handlers):
         secs = ceil_to_30(len(g.alive_players()) * C.DISCUSSION_PER_PLAYER)
         alive = "、".join(p.name for p in g.alive_players())
         await self.channel.send(embed=discord.Embed(
-            title=f"💬 {g.day}日目の議論",
+            title=f"☀️ {g.day}日目の昼",
             description=(f"**生存者({len(g.alive_players())}人)**: {alive}\n"
-                         f"議論の目安: {secs // 60}分{secs % 60:02d}秒 / 延長はあと{C.EXTEND_MAX - self.ext_used}回\n"
-                         "「投票へ進む」は過半数で、GMは「次へ進む」でいつでも進めます。"),
+                         f"議論: {secs // 60}分{secs % 60:02d}秒 / 延長は1分を{C.EXTEND_MAX}回まで(過半数で)\n"
+                         f"延長はあと{C.EXTEND_MAX - self.ext_used}回\n"
+                         "「投票へ進む」は、過半数でいつでも押せます。"),
             color=discord.Color.gold()), view=DayView(self))
         await self.new_co_panel()
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + secs
-        notified = False
-        while not self.skip_event.is_set():           # 時間は目安。進めるのは「次へ進む」か過半数の投票へ
+        warned = secs <= 30                          # 残り30秒の告知は、1回だけ(延長したら、また出す)
+        while loop.time() < deadline and not self.skip_event.is_set():
             if self.ext_pending:
                 self.ext_pending = False
                 deadline += C.EXTEND_SECONDS
-                notified = False
+                warned = False
                 await self.channel.send(f"⏳ 延長しました(+{C.EXTEND_SECONDS // 60}分)。")
-            if not notified and loop.time() >= deadline:
-                notified = True
-                await self.channel.send("⏰ 議論の目安の時間になりました。次へ進むのは、GMの「次へ進む」か、過半数の「投票へ進む」です。")
+            if not warned and deadline - loop.time() <= 30:
+                warned = True
+                await self.channel.send("⏰ 議論の終わりまで、あと30秒です。")
             await asyncio.sleep(1)
         await self.channel.send(embed=discord.Embed(
             title="⌛ 議論が終了しました", description="まもなく投票が始まります。", color=discord.Color.red()))
-
-    async def sunset(self, executed: int | None) -> None:
-        """日没: 処刑の結果を発表し、処刑された人が遺言をしてから、死亡させる。"""
-        g = self.game
-        g.phase = Phase.DAY
-        if executed is None:
-            if self.gated:
-                await self.gate("🌇 日没", "今日は誰も処刑されません。\n次は夜です。")
-            return
-        await self.channel.send(embed=discord.Embed(
-            title="🌇 日没", description=f"投票の結果、**{g.players[executed].name}** が処刑されます。",
-            color=discord.Color.dark_orange()))
-        await self.executed_will(executed)
-        await self.gate("🌇 日没が終わりました", "次は夜です。")
 
     # ---------- 投票 ----------
     async def vote(self) -> int | None:
@@ -934,7 +782,6 @@ class Session(Handlers):
         g = self.game
         g.phase = Phase.VOTE
         self.votes, self.jump_queue = {}, []
-        self.vote_closed = False
         await self.apply_voice("silent")                   # 投票の間は、順番の人以外は話せない
         seats = " → ".join(g.players[u].name for u in g.seats if g.players[u].alive)
         jump_msg = await self.channel.send(embed=discord.Embed(
@@ -945,7 +792,7 @@ class Session(Handlers):
         await asyncio.sleep(C.VOTE_GRACE_SECONDS)
 
         done: set[int] = set()
-        while not self.vote_closed and (voter := g.vote_order(self.jump_queue, done)) is not None:
+        while (voter := g.vote_order(self.jump_queue, done)) is not None:
             done.add(voter)
             await self.vote_turn(voter)
         with contextlib.suppress(discord.HTTPException):
@@ -966,7 +813,10 @@ class Session(Handlers):
             return None
         if len(leaders) > 1:
             leaders = await self.tie_break(leaders)
-        return random.choice(leaders)                      # 決選でも同数ならランダム。処刑は日没で行う
+        executed = random.choice(leaders)                  # 決選でも同数ならランダム
+        await self.channel.send(f"⚖️ 投票の結果、**{g.players[executed].name}** が処刑されます。")
+        await self.executed_will(executed)
+        return executed
 
     async def vote_turn(self, voter: int) -> None:
         g = self.game
@@ -1049,9 +899,6 @@ class Session(Handlers):
     # 突然死(VCから戻らない)
     # ================================================================
     async def on_voice_change(self, uid: int, joined: bool) -> None:
-        if uid == self.gm_id and not joined and self.gated and not self.finished:
-            await self.dissolve(f"GM({self.gm_name})がVCから抜けたため、")
-            return
         if not self.started or not self.roles_ready or self.finished or not self.is_player(uid):
             return
         p = self.game.players[uid]

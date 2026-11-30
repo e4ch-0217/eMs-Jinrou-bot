@@ -92,47 +92,6 @@ class KickSelect(discord.ui.Select):
             await s.channel.send(f"🥾 **{p.name}** さんを募集から外しました。")
 
 
-class GMSelect(discord.ui.Select):
-    """主催者が、GMを選ぶ(募集中だけ)。"""
-
-    def __init__(self, session: Session):
-        options = [discord.SelectOption(label="GMなし(主催者が進めます)", value="none"),
-                   discord.SelectOption(label=f"{session.host_name}(主催者自身)"[:100], value=str(session.game.host_id))]
-        for uid, name in session.gm_volunteers.items():
-            if uid != session.game.host_id:
-                options.append(discord.SelectOption(label=name[:100], value=str(uid)))
-        super().__init__(placeholder="GMを選んでください", options=options[:25])
-        self.session = session
-
-    async def callback(self, interaction: discord.Interaction):
-        s = self.session
-        if interaction.user.id != s.game.host_id:
-            await interaction.response.send_message("GMを選べるのは主催者だけです。", ephemeral=True)
-            return
-        if s.started:
-            await interaction.response.send_message("すでに開始しています。", ephemeral=True)
-            return
-        value = self.values[0]
-        if value == "none":
-            s.set_gm(None)
-            text = "GMなし(主催者が進めます)"
-        else:
-            uid = int(value)
-            name = s.host_name if uid == s.game.host_id else s.gm_volunteers.get(uid, "")
-            s.set_gm(uid, name)
-            text = f"GM: {name}"
-        await interaction.response.send_message(f"{text} に決めました。", ephemeral=True)
-        if s.lobby_message:
-            with contextlib.suppress(discord.HTTPException):
-                await s.lobby_message.edit(embed=s.lobby_embed())
-
-
-class GMSelectView(discord.ui.View):
-    def __init__(self, session: Session):
-        super().__init__(timeout=120)
-        self.add_item(GMSelect(session))
-
-
 class LobbyView(discord.ui.View):
     def __init__(self, session: Session):
         super().__init__(timeout=None)
@@ -143,9 +102,6 @@ class LobbyView(discord.ui.View):
         s = self.session
         if s.started:
             await interaction.response.send_message("すでに開始しています。", ephemeral=True)
-        elif interaction.user.id in s.gm_volunteers or interaction.user.id == s.gm_id:
-            await interaction.response.send_message(
-                "GMをやりたい人は参加できません。参加するときは、先に「GMやりたい」を押して取り消してください。", ephemeral=True)
         elif not s.game.add_player(interaction.user.id, interaction.user.display_name):
             await interaction.response.send_message("すでに参加しているか、満員です。", ephemeral=True)
         else:
@@ -162,32 +118,6 @@ class LobbyView(discord.ui.View):
         else:
             s.game.remove_player(interaction.user.id)
             await interaction.response.edit_message(embed=s.lobby_embed(), view=self)
-
-    @discord.ui.button(label="GMやりたい", style=discord.ButtonStyle.secondary, emoji="🎬")
-    async def gm_volunteer(self, interaction: discord.Interaction, button: discord.ui.Button):
-        s = self.session
-        uid = interaction.user.id
-        if s.started:
-            await interaction.response.send_message("すでに開始しています。", ephemeral=True)
-        elif s.is_player(uid):
-            await interaction.response.send_message(
-                "参加者はGMになれません。GMをやりたいときは、先に「退出する」を押してください。", ephemeral=True)
-        else:
-            if uid in s.gm_volunteers:
-                del s.gm_volunteers[uid]
-            else:
-                s.gm_volunteers[uid] = interaction.user.display_name
-            await interaction.response.edit_message(embed=s.lobby_embed(), view=self)
-
-    @discord.ui.button(label="GMを選ぶ", style=discord.ButtonStyle.primary, emoji="🎙️")
-    async def gm_pick(self, interaction: discord.Interaction, button: discord.ui.Button):
-        s = self.session
-        if interaction.user.id != s.game.host_id:
-            await interaction.response.send_message("GMを選べるのは主催者だけです。", ephemeral=True)
-        elif s.started:
-            await interaction.response.send_message("すでに開始しています。", ephemeral=True)
-        else:
-            await interaction.response.send_message("GMを選んでください。", view=GMSelectView(s), ephemeral=True)
 
     @discord.ui.button(label="キック", style=discord.ButtonStyle.danger, emoji="🥾")
     async def kick(self, interaction: discord.Interaction, button: discord.ui.Button):
