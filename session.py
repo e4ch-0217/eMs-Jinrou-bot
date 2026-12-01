@@ -200,6 +200,13 @@ class Session(Handlers):
             with contextlib.suppress(discord.HTTPException):
                 await self.heaven.send(embed=embed)
 
+    async def announce(self, embed: discord.Embed, view: discord.ui.View | None = None) -> discord.Message:
+        """フェーズの知らせは、メインチャンネルにも天国にも出す。"""
+        msg = (await self.channel.send(embed=embed, view=view)) if view is not None \
+            else (await self.channel.send(embed=embed))
+        await self.to_heaven_embed(embed)
+        return msg
+
     def secret_channel_ids(self) -> set[int]:
         """密談の部屋(人狼の巣・共有者の巣・盟約の部屋)のID。"""
         ids = {c.id for c, _ in self.share_channels} | {c.id for c in self.pact_channels.values()}
@@ -487,8 +494,8 @@ class Session(Handlers):
                 a == "pact" for a in actors.values()) else "")
             desc += ("占い師は、「夜の行動」から占う相手を選んでください。" if choose else
                      "占い師には、ランダムな「人間」が1人伝えられます。")
-            msg = await self.channel.send(embed=discord.Embed(
-                title="🌙 恐ろしい夜がやってきました(初日)", description=desc,
+            msg = await self.announce(discord.Embed(
+                title="🌙 初日の夜", description=desc,
                 color=discord.Color.dark_blue()), view=NightView(self))
             if not self.pending_night:
                 self.night_event.set()
@@ -508,8 +515,8 @@ class Session(Handlers):
             await self.setup_pact_channels()
             await self.reveal_night_replies()
         else:
-            await self.channel.send(embed=discord.Embed(
-                title="🌙 恐ろしい夜がやってきました(初日)",
+            await self.announce(discord.Embed(
+                title="🌙 初日の夜",
                 description="襲撃はありません。" + ("" if choose else "占い師には、ランダムな「人間」が1人伝えられます。"),
                 color=discord.Color.dark_blue()))
             await asyncio.sleep(C.FIRST_NIGHT_SECONDS)
@@ -562,8 +569,8 @@ class Session(Handlers):
         await self.apply_voice("night")
         await self.set_wolf_chat(True)
         await self.set_share_chat(True)
-        msg = await self.channel.send(embed=discord.Embed(
-            title=f"🌙 恐ろしい夜がやってきました({g.day}日目・{C.NIGHT_SECONDS}秒)",
+        msg = await self.announce(discord.Embed(
+            title=f"🌙 {g.day}日目の夜({C.NIGHT_SECONDS}秒)",
             description=("行動する人は「夜の行動」を押してください(白の役職と狂人は、怪しい人アンケートです。狂信者・囁き狂人は、一言を書けます)。\n"
                          "全員が確定すると、すぐに結果が出ます。人狼は「人狼の巣」で相談できます。"),
             color=discord.Color.dark_blue()), view=NightView(self))
@@ -585,6 +592,9 @@ class Session(Handlers):
         self.pending_night.clear()
         await self.setup_pact_channels()
 
+        await self.announce(discord.Embed(
+            title=f"🌌 {g.day}日目の深夜", description="夜の行動の結果は、それぞれに個別にお知らせします。",
+            color=discord.Color.dark_purple()))
         res = g.resolve_night()
         g.apply_night(res)
         self.last_night = res
@@ -695,8 +705,8 @@ class Session(Handlers):
         if gone:
             desc += "\n\n🔌 次の朝までVCに戻らなかったため、**突然死**になりました: " + \
                     "、".join(g.players[u].name for u in gone)
-        await self.channel.send(embed=discord.Embed(
-            title="☀️ おはようございます", description=desc, color=discord.Color.gold()))
+        await self.announce(discord.Embed(
+            title=f"☀️ {g.day}日目の朝", description=desc, color=discord.Color.gold()))
         if victims:
             if silenced:
                 await asyncio.sleep(C.MORNING_SECONDS)    # 遺言なしのとき、発表を読む間
@@ -758,7 +768,7 @@ class Session(Handlers):
 
         secs = ceil_to_30(len(g.alive_players()) * C.DISCUSSION_PER_PLAYER)
         alive = "、".join(p.name for p in g.alive_players())
-        await self.channel.send(embed=discord.Embed(
+        await self.announce(discord.Embed(
             title=f"☀️ {g.day}日目の昼",
             description=(f"**生存者({len(g.alive_players())}人)**: {alive}\n"
                          f"議論: {secs // 60}分{secs % 60:02d}秒 / 延長は1分を{C.EXTEND_MAX}回まで(過半数で)\n"
@@ -780,7 +790,7 @@ class Session(Handlers):
                 warned = True
                 await self.channel.send("⏰ 議論の終わりまで、あと30秒です。")
             await asyncio.sleep(1)
-        await self.channel.send(embed=discord.Embed(
+        await self.announce(discord.Embed(
             title="⌛ 議論が終了しました", description="まもなく投票が始まります。", color=discord.Color.red()))
 
     # ---------- 投票 ----------
@@ -791,7 +801,7 @@ class Session(Handlers):
         self.votes, self.jump_queue = {}, []
         await self.apply_voice("silent")                   # 投票の間は、順番の人以外は話せない
         seats = " → ".join(g.players[u].name for u in g.seats if g.players[u].alive)
-        jump_msg = await self.channel.send(embed=discord.Embed(
+        jump_msg = await self.announce(discord.Embed(
             title="🗳️ 投票が始まります",
             description=(f"席順: {seats}\n一人ずつ、投票先を確定して理由を話します({C.VOTE_SPEECH_SECONDS}秒)。\n"
                          f"先に投票したい人は、いまのうちに「次に投票する」を押してください({C.VOTE_GRACE_SECONDS}秒)。"),
@@ -821,7 +831,9 @@ class Session(Handlers):
         if len(leaders) > 1:
             leaders = await self.tie_break(leaders)
         executed = random.choice(leaders)                  # 決選でも同数ならランダム
-        await self.channel.send(f"⚖️ 投票の結果、**{g.players[executed].name}** が処刑されます。")
+        await self.announce(discord.Embed(
+            title=f"🌇 {g.day}日目の日没", description=f"投票の結果、**{g.players[executed].name}** が処刑されます。",
+            color=discord.Color.dark_orange()))
         await self.executed_will(executed)
         return executed
 
