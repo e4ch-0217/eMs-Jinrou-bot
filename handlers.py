@@ -393,7 +393,6 @@ class Handlers:
             self.votes[voter] = target
             await i.response.edit_message(
                 content=f"🗳️ **{g.target_name(target)}** に確定しました。理由を話してください。", view=None)
-            await self.to_heaven(f"🗳️ {g.players[voter].name} → {g.target_name(target)}")
 
         await interaction.response.send_message(
             f"⏳ {C.VOTE_CONFIRM_SECONDS}秒以内に投票先を確定してください。\n"

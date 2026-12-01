@@ -195,6 +195,11 @@ class Session(Handlers):
             with contextlib.suppress(discord.HTTPException):
                 await self.heaven.send(text)
 
+    async def to_heaven_embed(self, embed: discord.Embed) -> None:
+        if self.heaven:
+            with contextlib.suppress(discord.HTTPException):
+                await self.heaven.send(embed=embed)
+
     def secret_channel_ids(self) -> set[int]:
         """密談の部屋(人狼の巣・共有者の巣・盟約の部屋)のID。"""
         ids = {c.id for c, _ in self.share_channels} | {c.id for c in self.pact_channels.values()}
@@ -658,7 +663,9 @@ class Session(Handlers):
                 lines.append("(未回答: " + "、".join(silent) + ")")
             for uid, note in g.survey_notes.items():
                 lines.append(f"🃏 {g.players[uid].name} の一言: {note}")
-        await self.to_heaven("\n".join(lines))
+        title, body = lines[0].replace("**", ""), lines[1:]
+        await self.to_heaven_embed(discord.Embed(
+            title=title, description="\n".join(body), color=discord.Color.dark_blue()))
 
     async def morning(self) -> None:
         g = self.game
@@ -886,14 +893,14 @@ class Session(Handlers):
         g = self.game
         await self.speak(uid, C.EXECUTED_WILL_SECONDS)
         g.record_execution(uid)
+        label = RESULT_LABEL[ROLES[g.players[uid].role].seen_as]
+        self.medium_text = f"👻 処刑された **{g.players[uid].name}** は **{label}** でした。"
+        await self.to_heaven(f"⚖️ 処刑: {g.players[uid].name}({g.players[uid].role})")   # 天国: 処刑の後に死亡を出す
         await self.kill(uid)
         target = self.pick_nekomata_target(uid, "execute")
         if target is not None:
             await self.channel.send(f"🐱 猫又 **{g.players[uid].name}** の道連れで、**{g.players[target].name}** も死亡しました。")
         await self.nekomata_follow(uid, target)
-        label = RESULT_LABEL[ROLES[g.players[uid].role].seen_as]
-        self.medium_text = f"👻 処刑された **{g.players[uid].name}** は **{label}** でした。"
-        await self.to_heaven(f"⚖️ 処刑: {g.players[uid].name}({g.players[uid].role})")
 
     # ================================================================
     # 突然死(VCから戻らない)
