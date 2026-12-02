@@ -305,8 +305,8 @@ class Handlers:
         async def on_pick(i: discord.Interaction, target: int) -> None:
             self.note_votes[uid] = target
             await i.response.edit_message(content="投票しました。", view=None)
-            tname = "平和村を願う" if target == NR.PEACE else g.players[target].name
-            await self.to_heaven(f"🗳️ {g.players[uid].name} → {tname}")
+            tname = "平和村を願う" if target == NR.PEACE else self.tag(target)
+            await self.to_heaven(f"🗳️ {self.tag(uid)} → {tname}")
             if len(self.note_votes) >= len(g.alive_ids()) and not self.note_vote_done.is_set():
                 self.note_vote_done.set()
 

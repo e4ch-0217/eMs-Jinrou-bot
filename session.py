@@ -188,12 +188,21 @@ class Session(Handlers):
                 await self.channel.set_permissions(m, send_messages=False)
                 if self.heaven:
                     await self.heaven.set_permissions(m, view_channel=True, send_messages=True)
-        await self.to_heaven(f"💀 **{g.players[uid].name}** が天国にやってきました。")
+        await self.to_heaven(f"💀 **{self.tag(uid)}** が天国にやってきました。")
 
     async def to_heaven(self, text: str) -> None:
         if self.heaven:
             with contextlib.suppress(discord.HTTPException):
                 await self.heaven.send(text)
+
+    def tag(self, uid: int) -> str:
+        """天国に出す名前。役職つき(例: 名前(占い師))。進行のチャンネルには使わない。"""
+        p = self.game.players.get(uid)
+        return f"{p.name}({p.role})" if p else "不明"
+
+    def tag_target(self, target: int) -> str:
+        """投票先を天国用に。プレイヤーなら役職つき、「誰も追放しない」などはそのまま。"""
+        return self.tag(target) if target in self.game.players else self.game.target_name(target)
 
     def status_text(self) -> str:
         """天国に出す、全員の役職・CO・生死の一覧。"""
@@ -210,11 +219,12 @@ class Session(Handlers):
             with contextlib.suppress(discord.HTTPException):
                 await self.heaven.send(embed=embed)
 
-    async def announce(self, embed: discord.Embed, view: discord.ui.View | None = None) -> discord.Message:
-        """フェーズの知らせは、メインチャンネルにも天国にも出す。"""
+    async def announce(self, embed: discord.Embed, view: discord.ui.View | None = None,
+                       heaven: discord.Embed | None = None) -> discord.Message:
+        """フェーズの知らせは、メインチャンネルにも天国にも出す。天国だけ別の文(役職つき)にしたいときは heaven を渡す。"""
         msg = (await self.channel.send(embed=embed, view=view)) if view is not None \
             else (await self.channel.send(embed=embed))
-        await self.to_heaven_embed(embed)
+        await self.to_heaven_embed(heaven if heaven is not None else embed)
         return msg
 
     def secret_channel_ids(self) -> set[int]:
@@ -653,21 +663,21 @@ class Session(Handlers):
         g = self.game
         lines = [f"🌙 **{g.day}日目の夜の記録**"]
         if res.attack_target is not None:
-            lines.append(f"🐺 襲撃先: {g.players[res.attack_target].name}")
+            lines.append(f"🐺 襲撃先: {self.tag(res.attack_target)}")
         if res.guard_target is not None:
-            lines.append(f"🛡️ 護衛先: {g.players[res.guard_target].name}")
+            lines.append(f"🛡️ 護衛先: {self.tag(res.guard_target)}")
         if res.divine:
             seer, target, result = res.divine
-            lines.append(f"🔮 占い: {g.players[seer].name} → {g.players[target].name}({RESULT_LABEL[result]})")
+            lines.append(f"🔮 占い: {self.tag(seer)} → {self.tag(target)}({RESULT_LABEL[result]})")
         if res.greedy_target is not None:
-            lines.append(f"⚔️ 強欲な人狼の能力: {g.players[res.greedy_target].name} を襲撃")
+            lines.append(f"⚔️ 強欲な人狼の能力: {self.tag(res.greedy_target)} を襲撃")
         if res.gj:
             lines.append("✨ 護衛成功(GJ)!")
         if res.skipped:
             lines.append("🌙 能ある人狼の効果で、今夜は襲撃なし")
-        lines.append("結果: " + ("、".join(f"{g.players[v].name} が襲撃されました" for v in res.victims)
+        lines.append("結果: " + ("、".join(f"{self.tag(v)} が襲撃されました" for v in res.victims)
                                 if res.victims else "犠牲者なし"))
-        seer_lines = [f"🐺 賢狼の能力: 襲撃された **{g.players[v].name}** の役職は **{ROLES[g.players[v].role].name}** でした。"
+        seer_lines = [f"🐺 賢狼の能力: 襲撃された **{self.tag(v)}** の役職は **{ROLES[g.players[v].role].name}** でした。"
                       for v in res.victims] if any(p.alive and p.role == "賢狼" for p in g.players.values()) else []
         lines += seer_lines
         if seer_lines and self.wolf_channel:
@@ -675,14 +685,14 @@ class Session(Handlers):
                 await self.wolf_channel.send("\n".join(seer_lines))
         if g.survey_roles_active():
             answered = g.survey_counts()
-            silent = [p.name for p in g.alive_players()
+            silent = [self.tag(p.user_id) for p in g.alive_players()
                       if p.role in SURVEY_ROLES and p.user_id not in g.survey]
             lines.append("👀 怪しい人アンケート: " + (
-                "、".join(f"{g.players[u].name} {c}票" for u, c in answered.most_common()) or "回答なし"))
+                "、".join(f"{self.tag(u)} {c}票" for u, c in answered.most_common()) or "回答なし"))
             if silent:
                 lines.append("(未回答: " + "、".join(silent) + ")")
             for uid, note in g.survey_notes.items():
-                lines.append(f"🃏 {g.players[uid].name} の一言: {note}")
+                lines.append(f"🃏 {self.tag(uid)} の一言: {note}")
         title, body = lines[0].replace("**", ""), lines[1:]
         await self.to_heaven_embed(discord.Embed(
             title=title, description="\n".join(body), color=discord.Color.dark_blue()))
@@ -697,28 +707,37 @@ class Session(Handlers):
         gone = [uid for uid in list(self.absent) if uid not in victims
                 and g.players[uid].alive and not self.present(uid)]
         silenced = bool(victims) and any(x.role == "静かな人狼" and x.alive for x in g.players.values())
-        names = "、".join(f"**{g.players[v].name}**" for v in victims)
-        if victims and silenced:
-            desc = f"昨夜、{names} が襲撃されました。\n🤫 静かな人狼がいるため、遺言はありません。"
-        elif victims and self.game.victim_will:
-            desc = (f"昨夜、{names} が襲撃されました。\n"
-                    f"({C.VICTIM_WILL_SECONDS}秒ずつ、進行に関係ないことだけ話せます)")
-        elif victims:
-            desc = f"昨夜、{names} が襲撃されました。"
-        else:
-            desc = "昨夜は誰も犠牲になりませんでした。"
         # 猫又の道連れは、この朝の発表に一緒に出す
         follows = []
         for v in victims:
             t = self.pick_nekomata_target(v, "attack")
             if t is not None:
                 follows.append((v, t))
-                desc += f"\n🐱 猫又 **{g.players[v].name}** の道連れで、**{g.players[t].name}** も死亡しました。"
-        if gone:
-            desc += "\n\n🔌 次の朝までVCに戻らなかったため、**突然死**になりました: " + \
-                    "、".join(g.players[u].name for u in gone)
-        await self.announce(discord.Embed(
-            title=f"☀️ {g.day}日目の朝", description=desc, color=discord.Color.gold()))
+
+        def morning_text(tagged: bool) -> str:
+            """朝の発表の文。天国向け(tagged)は名前の後に役職をつける。"""
+            def nm(uid: int) -> str:
+                return self.tag(uid) if tagged else g.players[uid].name
+            names = "、".join(f"**{nm(v)}**" for v in victims)
+            if victims and silenced:
+                d = f"昨夜、{names} が襲撃されました。\n🤫 静かな人狼がいるため、遺言はありません。"
+            elif victims and g.victim_will:
+                d = (f"昨夜、{names} が襲撃されました。\n"
+                     f"({C.VICTIM_WILL_SECONDS}秒ずつ、進行に関係ないことだけ話せます)")
+            elif victims:
+                d = f"昨夜、{names} が襲撃されました。"
+            else:
+                d = "昨夜は誰も犠牲になりませんでした。"
+            for v, t in follows:
+                d += f"\n🐱 猫又 **{nm(v)}** の道連れで、**{nm(t)}** も死亡しました。"
+            if gone:
+                d += "\n\n🔌 次の朝までVCに戻らなかったため、**突然死**になりました: " + \
+                     "、".join(nm(u) for u in gone)
+            return d
+
+        await self.announce(
+            discord.Embed(title=f"☀️ {g.day}日目の朝", description=morning_text(False), color=discord.Color.gold()),
+            heaven=discord.Embed(title=f"☀️ {g.day}日目の朝", description=morning_text(True), color=discord.Color.gold()))
         roles = "\n".join(f"{p.name}: {p.role}" for p in g.players.values())   # 天国だけに、全員の役職を出す
         await self.to_heaven_embed(discord.Embed(
             title=f"🗂️ {g.day}日目の朝の役職一覧", description=roles, color=discord.Color.light_grey()))
@@ -745,7 +764,7 @@ class Session(Handlers):
             if nights is not None:
                 p.nights = nights                         # 抜けた夜より後は数えない
             g.mark_quit(uid)
-            await self.to_heaven(f"🔌 {p.name} が突然死しました。")
+            await self.to_heaven(f"🔌 {self.tag(uid)} が突然死しました。")
         for uid in list(self.absent):                     # 戻った・死んだ人の記録は消す
             if not g.players[uid].alive:
                 self.absent.pop(uid, None)
@@ -785,14 +804,16 @@ class Session(Handlers):
         await self.apply_voice("day")
 
         secs = ceil_to_30(len(g.alive_players()) * C.DISCUSSION_PER_PLAYER)
-        alive = "、".join(p.name for p in g.alive_players())
+        def day_text(names: str) -> str:
+            return (f"**生存者({len(g.alive_players())}人)**: {names}\n"
+                    f"議論: {secs // 60}分{secs % 60:02d}秒 / 延長は1分を{C.EXTEND_MAX}回まで(過半数で)\n"
+                    f"延長はあと{C.EXTEND_MAX - self.ext_used}回\n"
+                    "「投票へ進む」は、過半数でいつでも押せます。")
         await self.announce(discord.Embed(
-            title=f"☀️ {g.day}日目の昼",
-            description=(f"**生存者({len(g.alive_players())}人)**: {alive}\n"
-                         f"議論: {secs // 60}分{secs % 60:02d}秒 / 延長は1分を{C.EXTEND_MAX}回まで(過半数で)\n"
-                         f"延長はあと{C.EXTEND_MAX - self.ext_used}回\n"
-                         "「投票へ進む」は、過半数でいつでも押せます。"),
-            color=discord.Color.gold()), view=DayView(self))
+            title=f"☀️ {g.day}日目の昼", description=day_text("、".join(p.name for p in g.alive_players())),
+            color=discord.Color.gold()), view=DayView(self),
+            heaven=discord.Embed(title=f"☀️ {g.day}日目の昼", description=day_text(
+                "、".join(self.tag(p.user_id) for p in g.alive_players())), color=discord.Color.gold()))
         await self.new_co_panel()
 
         loop = asyncio.get_running_loop()
@@ -819,12 +840,16 @@ class Session(Handlers):
         g.phase = Phase.VOTE
         self.votes, self.jump_queue = {}, []
         await self.apply_voice("silent")                   # 投票の間は、順番の人以外は話せない
+        def vote_start_text(seats: str) -> str:
+            return (f"席順: {seats}\n一人ずつ、投票先を確定して理由を話します({C.VOTE_SPEECH_SECONDS}秒)。\n"
+                    f"先に投票したい人は、いまのうちに「次に投票する」を押してください({C.VOTE_GRACE_SECONDS}秒)。")
         seats = " → ".join(g.players[u].name for u in g.seats if g.players[u].alive)
+        seats_tagged = " → ".join(self.tag(u) for u in g.seats if g.players[u].alive)
         jump_msg = await self.announce(discord.Embed(
-            title="🗳️ 投票が始まります",
-            description=(f"席順: {seats}\n一人ずつ、投票先を確定して理由を話します({C.VOTE_SPEECH_SECONDS}秒)。\n"
-                         f"先に投票したい人は、いまのうちに「次に投票する」を押してください({C.VOTE_GRACE_SECONDS}秒)。"),
-            color=discord.Color.red()), view=JumpView(self))
+            title="🗳️ 投票が始まります", description=vote_start_text(seats), color=discord.Color.red()),
+            view=JumpView(self),
+            heaven=discord.Embed(title="🗳️ 投票が始まります", description=vote_start_text(seats_tagged),
+                                 color=discord.Color.red()))
         await asyncio.sleep(C.VOTE_GRACE_SECONDS)
 
         done: set[int] = set()
@@ -839,11 +864,14 @@ class Session(Handlers):
         g.record_votes(counts)
         peace_ok = g.peace_available()
         peace_votes = sum(1 for t in self.votes.values() if t == PEACE_VOTE)
-        summary = "、".join(f"{g.players[c].name} {counts.get(c, 0)}票" for c in candidates)
-        if peace_ok:
-            summary += f"、誰も追放しない {peace_votes}票"
-        await self.announce(discord.Embed(
-            title="📊 投票結果", description=f"**{summary}**", color=discord.Color.red()))
+        def result_text(tagged: bool) -> str:
+            s = "、".join(f"{self.tag(c) if tagged else g.players[c].name} {counts.get(c, 0)}票" for c in candidates)
+            if peace_ok:
+                s += f"、誰も追放しない {peace_votes}票"
+            return f"**{s}**"
+        await self.announce(
+            discord.Embed(title="📊 投票結果", description=result_text(False), color=discord.Color.red()),
+            heaven=discord.Embed(title="📊 投票結果", description=result_text(True), color=discord.Color.red()))
         if peace_ok and g.peace_wins(counts, peace_votes):
             await self.channel.send("🕊️ 「誰も追放しない」がいちばん多いので、今日は誰も処刑されません。")
             await self.to_heaven("🕊️ 「誰も追放しない」がいちばん多いので、今日は誰も処刑されません。")
@@ -851,9 +879,13 @@ class Session(Handlers):
         if len(leaders) > 1:
             leaders = await self.tie_break(leaders)
         executed = random.choice(leaders)                  # 決選でも同数ならランダム
-        await self.announce(discord.Embed(
-            title=f"🌇 {g.day}日目の日没", description=f"投票の結果、**{g.players[executed].name}** が処刑されます。",
-            color=discord.Color.dark_orange()))
+        await self.announce(
+            discord.Embed(title=f"🌇 {g.day}日目の日没",
+                          description=f"投票の結果、**{g.players[executed].name}** が処刑されます。",
+                          color=discord.Color.dark_orange()),
+            heaven=discord.Embed(title=f"🌇 {g.day}日目の日没",
+                                 description=f"投票の結果、**{self.tag(executed)}** が処刑されます。",
+                                 color=discord.Color.dark_orange()))
         await self.executed_will(executed)
         return executed
 
@@ -875,7 +907,7 @@ class Session(Handlers):
         await asyncio.gather(
             self.apply_voice("silent"),
             self.channel.send(f"📣 **{g.players[voter].name}** → **{g.target_name(self.votes[voter])}**"),
-            self.to_heaven(f"🗳️ {g.players[voter].name} → {g.target_name(self.votes[voter])}"))
+            self.to_heaven(f"🗳️ {self.tag(voter)} → {self.tag_target(self.votes[voter])}"))
 
     async def tie_break(self, leaders: list[int]) -> list[int]:
         """決選投票。候補者は主張し、投票はできない。"""
@@ -919,7 +951,7 @@ class Session(Handlers):
         if not g.players[target].alive:               # すでに死んでいる(別の襲撃などで)
             return
         await self.kill(target)
-        await self.to_heaven(f"🐱 猫又 {g.players[uid].name} の道連れ: {g.players[target].name}({g.players[target].role})")
+        await self.to_heaven(f"🐱 猫又 {self.tag(uid)} の道連れ: {self.tag(target)}")
 
     async def executed_will(self, uid: int) -> None:
         g = self.game
@@ -974,7 +1006,7 @@ class Session(Handlers):
         self.game.mark_quit(uid)
         self.absent.pop(uid, None)
         await self.channel.send(f"🔌 **{p.name}** さんがVCから戻らなかったため、突然死になりました。")
-        await self.to_heaven(f"🔌 {p.name} が突然死しました。")
+        await self.to_heaven(f"🔌 {self.tag(uid)} が突然死しました。")
         await self.check_outcome()
 
     def close_note(self) -> str:
@@ -1039,7 +1071,7 @@ class Session(Handlers):
         self.pending_night.discard(uid)
         await self.set_mute(uid, True)
         await self.channel.send(f"🚪 **{p.name}** さんがゲームから抜けました。")
-        await self.to_heaven(f"🚪 {p.name} が退出しました。")
+        await self.to_heaven(f"🚪 {self.tag(uid)} が退出しました。")
         if self.game.phase == Phase.NIGHT and not self.pending_night:
             self.night_event.set()
         await self.check_outcome()
