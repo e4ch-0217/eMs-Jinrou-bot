@@ -445,7 +445,8 @@ class Handlers:
             return
         if role in WOLF_SIDE_CO:
             text = "⚠️ あなたは人狼陣営として、カミングアウトしようとしています。本当によろしいですか?"
-            if g.team_of(p) == "village":
+            # 怪盗で役職を入れ替えられた人は、最初の役職で判定する(入れ替わったことが分からないように)
+            if g.team_of(p) == "village" and ROLES[p.orig_role or p.role].team == "village":
                 text += "\n🚨 あなたは村人陣営です。人狼陣営の役職をCOすると、**偽CO**になります。"
             await interaction.response.send_message(
                 text, view=ConfirmCOView(self, p.user_id, role), ephemeral=True)

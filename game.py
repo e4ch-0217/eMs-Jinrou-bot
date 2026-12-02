@@ -16,6 +16,10 @@ MIN_PLAYERS = 3
 PEACE_VOTE = -1      # 投票の「誰も追放しない」(平和主義者が生きている間だけ出る)
 NO_ATTACK = -3       # 夜の「襲撃しない」(能ある人狼が生きている間だけ出る)
 NO_BITE = -4         # 番犬の「かみ殺さない」
+# 初日の占い(占い師・賢者): 白 = ランダムな白を伝える / random = ランダムな人 / choose = 占う相手を選ぶ / none = 初日はなし
+FIRST_DIVINE_MODES = {"white": "ランダムな白を1人伝える", "random": "ランダムな人を1人伝える",
+                      "choose": "占う相手を選ぶ", "none": "初日はなし"}
+FIRST_DIVINE_NEXT = {"white": "random", "random": "choose", "choose": "none", "none": "white"}
 FULL_MIN_PLAYERS = 6   # この人数以上なら人狼ゲーム、未満ならワンナイト
 MAX_PLAYERS = 20
 RESULT_LABEL = {"人間": "人間(白)", "人狼": "人狼(黒)"}
@@ -52,6 +56,8 @@ class Player:
     pact_partner: int | None = None  # 盟約者: 盟約先
     pact_team: str | None = None     # 盟約者: 盟約先の陣営(今の陣営)
     owner: int | None = None         # 番犬: 飼い主
+    reborn: bool = False             # 呪われし者: 襲撃されて人狼になった(転生後)
+    orig_role: str = ""             # 配られた最初の役職(怪盗の交換の前)
 
 
 @dataclass
@@ -101,7 +107,7 @@ class Game:
         # ゲームごとの設定(/jinro options で、募集中だけ変えられる。次のゲームでは初期値に戻る)
         self.victim_will = True                    # 襲撃された人が遺言をするか(初期値はする)
         self.allow_consecutive_guard = False       # 連続ガードを許可するか(初期値は禁止)
-        self.first_night_divine = "random"         # 初日の占い: "random"(ランダムな白を伝える) / "choose"(占う相手を選ぶ)
+        self.first_night_divine = "white"          # 初日の占い: white / random / choose / none(FIRST_DIVINE_MODES)
 
         # COと報告
         self.co: dict[int, str] = {}                              # いまCOしている役職
@@ -183,6 +189,7 @@ class Game:
         random.shuffle(order)
         for uid, role in zip(order, deal):
             self.players[uid].role = role
+            self.players[uid].orig_role = role
             self.players[uid].alive = True
         self.note = NR.NoteGame(roles={u: self.players[u].role for u in order}, graveyard=grave)
 
@@ -225,6 +232,7 @@ class Game:
                 assigned[uid] = pool.pop()
         for uid, role in assigned.items():
             self.players[uid].role = role
+            self.players[uid].orig_role = role
             self.players[uid].alive = True
         self.make_pairs()
 
@@ -275,7 +283,8 @@ class Game:
         actors = {p.user_id: "pact" for p in self.alive_players() if self.pact_needed(p)}
         actors.update({p.user_id: "dog_owner" for p in self.alive_players() if p.role == "番犬" and p.owner is None})
         if self.first_night_divine == "choose":
-            actors.update({p.user_id: "divine" for p in self.alive_players() if p.role == "占い師"})
+            actors.update({p.user_id: ("divine" if p.role == "占い師" else "wise")
+                           for p in self.alive_players() if p.role in ("占い師", "賢者")})
         return actors
 
     def night_actors(self) -> dict[int, str]:
@@ -293,13 +302,13 @@ class Game:
                     actors[p.user_id] = "dog_bite"
                 continue
             act = ROLES[p.role].night_action
-            if act is None or (self.one_night and act != "divine"):
+            if act is None or (self.mode == Mode.NOTE and act != "divine"):
                 continue
             actors[p.user_id] = act
         return actors
 
     def survey_roles_active(self) -> bool:
-        return not self.one_night
+        return self.mode != Mode.NOTE
 
     def night_targets(self, user_id: int, act: str) -> list[Player]:
         alive = self.alive_players()
@@ -329,6 +338,8 @@ class Game:
         elif act == "dog_bite":
             self.dog_bite[user_id] = target
             return None
+        elif act == "wise":
+            return self.revealed(self.players[target])
         elif act == "divine":
             result = ROLES[self.players[target].role].seen_as
             self.divine = (user_id, target, result)
@@ -346,6 +357,27 @@ class Game:
     def survey_counts(self) -> Counter:
         return Counter(self.survey.values())
 
+    def revealed(self, p: Player) -> str:
+        """賢者に見える役職名。呪われし者は、転生前は「呪われし者」、転生後は「人狼」。"""
+        return "人狼" if p.reborn else p.role
+
+    def role_label(self, p: Player) -> str:
+        """天国などに出す役職の表示。呪われし者は、転生の前後で分けて出す。"""
+        if p.reborn:
+            return "呪われし者:転生後・人狼"
+        if p.role == "呪われし者":
+            return "呪われし者:転生前・市民"
+        return p.role
+
+    def is_extra(self, p: Player) -> bool:
+        """拡張役職か(呪われし者は、転生後も拡張役職の報酬を受け取る)。"""
+        return ROLES[p.role].extra or p.reborn
+
+    def random_any(self, seer_id: int) -> Player | None:
+        """初日の占いで、本人以外の生きている人をランダムに選ぶ(人狼が選ばれることもある)。"""
+        pool = [p for p in self.alive_players() if p.user_id != seer_id]
+        return random.choice(pool) if pool else None
+
     def random_white(self, seer_id: int) -> Player | None:
         """初日の占い。人狼でも本人でもない人をランダムに選ぶ(番犬は「人狼」と見えるので除く)。"""
         pool = [p for p in self.alive_players() if p.role not in ATTACKERS and p.role != "番犬"
@@ -354,7 +386,7 @@ class Game:
 
     def resolve_night(self) -> NightResult:
         """襲撃先を決める。護衛が当たっていれば victim は None。"""
-        if self.one_night:                       # 簡略化人狼は、夜が1回だけで、襲撃はしない
+        if self.mode == Mode.NOTE:               # ワンナイト人狼は、夜が1回だけで、襲撃はしない
             return NightResult(None, self.guard_target, None, self.divine)
         pool = [p.user_id for p in self.alive_players() if p.role not in ATTACKERS]
         attackers = [p for p in self.alive_players() if p.role in ATTACKERS]
@@ -392,6 +424,12 @@ class Game:
 
     def apply_night(self, res: NightResult) -> None:
         """夜の結果を記録する(襲撃成功・GJ・夜を越えた回数)。死亡の処理は呼び出し側。"""
+        # 呪われし者は、襲撃されても死なず、次の日から人狼になる(騎士に守られていれば、ここには来ない)
+        if res.victim is not None and self.players[res.victim].role == "呪われし者":
+            cursed = self.players[res.victim]
+            cursed.role = "人狼"
+            cursed.reborn = True
+            res.victim = None
         attack_count = len([v for v in (res.victim, res.greedy_victim) if v is not None])
         if attack_count:
             for p in self.alive_players():
@@ -502,7 +540,7 @@ class Game:
                 uid=p.user_id, team=team, team_won=(team == winner), nights_survived=p.nights,
                 survived_to_end=p.alive and not p.quit_early, quit_early=p.quit_early,
                 role_bonus=self.role_bonus(p, winner), left=p.left,
-                win_mult=points.EXTRA_ROLE_WIN_MULT if (ROLES[p.role].extra and not self.one_night) else 1.0))
+                win_mult=points.EXTRA_ROLE_WIN_MULT if (self.is_extra(p) and not self.one_night) else 1.0))
         return points.settle(results, payers, points.fee_for(self.one_night), points.table_for(self.one_night))
 
     # ---------- COの記録 ----------
@@ -574,5 +612,5 @@ class Game:
 
     def role_summary(self) -> str:
         return "\n".join(
-            f"{ROLES[p.role].emoji} {p.name} — {p.role}" + ("" if p.alive else " 💀")
+            f"{ROLES[p.role].emoji} {p.name} — {self.role_label(p)}" + ("" if p.alive else " 💀")
             for p in self.players.values())

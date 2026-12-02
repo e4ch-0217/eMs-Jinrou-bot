@@ -429,14 +429,6 @@ class Session(Handlers):
                 await self.note_night()
                 await self.discussion()
                 winner = await self.note_vote()
-            elif g.one_night:
-                g.day = 1
-                await self.night()
-                await self.morning()                         # 襲撃された人の死亡とアナウンス
-                if self.finished:
-                    return                                   # 夜明けの突然死で、もう終わっている
-                executed = await self.day_and_vote()
-                winner = g.one_night_winner(executed)
             else:
                 g.day = 1
                 await self.first_night()
@@ -989,8 +981,8 @@ class Session(Handlers):
             self.absent.pop(uid, None)                           # 次の朝より前に戻れば、突然死なし
             await self.set_mute(uid, self._should_mute(uid))     # 戻ったときの状態に合わせる
         elif uid not in self.absent:
-            if self.game.one_night:
-                await self.quit_now(uid)                         # 夜が1回だけのゲームは、その場で突然死
+            if self.game.mode == Mode.NOTE:
+                await self.quit_now(uid)                         # 夜が1回だけのゲーム(ワンナイト人狼)は、その場で突然死
             else:
                 self.absent[uid] = p.nights                      # 次の朝の発表で判定する
 
@@ -998,7 +990,7 @@ class Session(Handlers):
         """役職が配られた時点で、VCにいない人を、抜けた人として扱う。"""
         for uid, p in list(self.game.players.items()):
             if p.alive and not self.present(uid):
-                if self.game.one_night:
+                if self.game.mode == Mode.NOTE:
                     await self.quit_now(uid)
                 else:
                     self.absent.setdefault(uid, p.nights)

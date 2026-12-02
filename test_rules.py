@@ -94,9 +94,12 @@ def test_full_games_finish():
             assert play_full(n) in ("village", "wolf")
 
 
-def test_one_night_only_seer_acts():
+def test_simplified_mode_uses_normal_night_flow():
+    # 簡略化人狼は、普通の人狼と同じ流れ(人狼も襲撃する)
     g = make_game(5)
-    assert all(act == "divine" for act in g.night_actors().values())
+    assert g.mode == Mode.ONE_NIGHT
+    acts = set(g.night_actors().values())
+    assert "attack" in acts and "divine" in acts
 
 
 def test_guard_blocks_attack_and_counts_gj():
