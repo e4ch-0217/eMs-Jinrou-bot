@@ -114,7 +114,8 @@ class Session(Handlers):
 
     async def set_mute(self, uid: int, muted: bool) -> None:
         m = self.member(uid)
-        if self.in_vc(m):
+        # 今と同じミュートの状態なら、送らない(無駄な送信が多いと、順番がずれて解除が遅れる)
+        if self.in_vc(m) and m.voice.mute != muted:
             with contextlib.suppress(discord.HTTPException):
                 await m.edit(mute=muted)
 
@@ -890,9 +891,12 @@ class Session(Handlers):
         await self.channel.send(
             f"🗳️ <@{voter}> さんの番です。({C.VOTE_CONFIRM_SECONDS}秒以内)",
             view=ConfirmVoteView(self, voter, C.VOTE_CONFIRM_SECONDS + 5))
-        for _ in range(C.VOTE_CONFIRM_SECONDS):
+        for remaining in range(C.VOTE_CONFIRM_SECONDS, 0, -1):
             if voter in self.votes:
                 break
+            if remaining == 5:                                   # 確定までの、あと5秒の警告(天国にも出す)
+                await self.channel.send("⏰ 投票先の確定まで、あと5秒です。")
+                await self.to_heaven("⏰ 投票先の確定まで、あと5秒です。")
             await asyncio.sleep(1)
         if voter not in self.votes:
             await self.channel.send(f"⏱️ **{g.players[voter].name}** さんは時間内に確定しませんでした(棄権)。")

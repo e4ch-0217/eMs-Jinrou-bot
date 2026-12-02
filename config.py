@@ -16,8 +16,8 @@ EXTEND_MAX = 4               # 延長は1試合4回まで(時短は無制限)
 NOTE_VOTE_SECONDS = 60       # ワンナイト人狼の投票の時間
 WORDWOLF_VOTE_SECONDS = 60   # ワードウルフの投票の時間
 VOTE_GRACE_SECONDS = 10      # 「投票が始まります」の猶予(ここで1番手に割り込める)
-VOTE_CONFIRM_SECONDS = 30    # 自分の番で、投票先を確定するまでの時間
-VOTE_SPEECH_SECONDS = 20     # 投票のスピーチ
+VOTE_CONFIRM_SECONDS = 25    # 自分の番で、投票先を確定するまでの時間
+VOTE_SPEECH_SECONDS = 40     # 投票のスピーチ
 TIE_SPEECH_SECONDS = 20      # 決選投票に残った人の主張
 TIE_VOTE_SECONDS = 30        # 決選投票の時間
 
