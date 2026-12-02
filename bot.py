@@ -34,12 +34,13 @@ class JinroBot(discord.Client):
         self.store = Store()
 
     async def setup_hook(self) -> None:
-        if GUILD_ID:  # サーバーを指定すると、コマンドがすぐ反映される
+        # 以前にサーバー指定で登録したコマンドを消す(全体の登録と二重に出ないように)
+        if GUILD_ID:
             guild = discord.Object(id=int(GUILD_ID))
-            self.tree.copy_global_to(guild=guild)
+            self.tree.clear_commands(guild=guild)
             await self.tree.sync(guild=guild)
-        else:
-            await self.tree.sync()
+        # コマンドは全体に登録する(どのサーバーでも使える。反映は最大1時間ほど)
+        await self.tree.sync()
 
     async def on_ready(self) -> None:
         log.info("ログインしました: %s", self.user)
