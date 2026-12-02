@@ -15,6 +15,7 @@ from roles import (
 MIN_PLAYERS = 3
 PEACE_VOTE = -1      # 投票の「誰も追放しない」(平和主義者が生きている間だけ出る)
 NO_ATTACK = -3       # 夜の「襲撃しない」(能ある人狼が生きている間だけ出る)
+NO_BITE = -4         # 番犬の「かみ殺さない」
 FULL_MIN_PLAYERS = 6   # この人数以上なら人狼ゲーム、未満ならワンナイト
 MAX_PLAYERS = 20
 RESULT_LABEL = {"人間": "人間(白)", "人狼": "人狼(黒)"}
@@ -50,6 +51,7 @@ class Player:
     greedy_used: bool = False # 強欲な人狼: 能力を使ったか(1ゲーム1回)
     pact_partner: int | None = None  # 盟約者: 盟約先
     pact_team: str | None = None     # 盟約者: 盟約先の陣営(今の陣営)
+    owner: int | None = None         # 番犬: 飼い主
 
 
 @dataclass
@@ -62,10 +64,11 @@ class NightResult:
     greedy_victim: int | None = None      # 強欲の対象で、護衛されずに死ぬ人
     gj: bool = False                      # 護衛が、どちらかの襲撃を防いだ
     skipped: bool = False                 # 能ある人狼の効果で、全員が「襲撃しない」を選んだ
+    dog_victim: int | None = None         # 番犬にかみ殺された飼い主(騎士に守られていなければ)
 
     @property
     def victims(self) -> list[int]:
-        return [v for v in (self.victim, self.greedy_victim) if v is not None]
+        return list(dict.fromkeys(v for v in (self.victim, self.greedy_victim, self.dog_victim) if v is not None))
 
 
 class Game:
@@ -243,6 +246,7 @@ class Game:
 
     def reset_night(self) -> None:
         self.attack_votes = {}
+        self.dog_bite = {}                       # 番犬: 今夜かみ殺す相手(飼い主 or NO_BITE)
         self.greedy_target = None
         self.guard_actor = None
         self.guard_target = None
@@ -267,8 +271,9 @@ class Game:
         self.new_pacts.append(user_id)
 
     def first_night_actors(self) -> dict[int, str]:
-        """初日の夜に行動するのは、盟約者と(設定で選ぶ場合の)占い師。"""
+        """初日の夜に行動するのは、盟約者と番犬(飼い主を選ぶ)と(設定で選ぶ場合の)占い師。"""
         actors = {p.user_id: "pact" for p in self.alive_players() if self.pact_needed(p)}
+        actors.update({p.user_id: "dog_owner" for p in self.alive_players() if p.role == "番犬" and p.owner is None})
         if self.first_night_divine == "choose":
             actors.update({p.user_id: "divine" for p in self.alive_players() if p.role == "占い師"})
         return actors
@@ -281,6 +286,12 @@ class Game:
                 if self.pact_needed(p):
                     actors[p.user_id] = "pact"
                 continue
+            if p.role == "番犬":
+                if p.owner is None:
+                    actors[p.user_id] = "dog_owner"
+                elif self.players[p.owner].alive:
+                    actors[p.user_id] = "dog_bite"
+                continue
             act = ROLES[p.role].night_action
             if act is None or (self.one_night and act != "divine"):
                 continue
@@ -292,6 +303,9 @@ class Game:
 
     def night_targets(self, user_id: int, act: str) -> list[Player]:
         alive = self.alive_players()
+        if act == "dog_bite":
+            owner = self.players.get(self.players[user_id].owner)
+            return [owner] if owner is not None and owner.alive else []
         if act == "attack":
             return [p for p in alive if p.role not in ATTACKERS]
         if act == "guard":
@@ -308,6 +322,12 @@ class Game:
             self.guard_target = target
         elif act == "pact":
             self.make_pact(user_id, target)
+            return None
+        elif act == "dog_owner":
+            self.players[user_id].owner = target
+            return None
+        elif act == "dog_bite":
+            self.dog_bite[user_id] = target
             return None
         elif act == "divine":
             result = ROLES[self.players[target].role].seen_as
@@ -327,8 +347,9 @@ class Game:
         return Counter(self.survey.values())
 
     def random_white(self, seer_id: int) -> Player | None:
-        """初日の占い。人狼でも本人でもない人をランダムに選ぶ。"""
-        pool = [p for p in self.alive_players() if p.role not in ATTACKERS and p.user_id != seer_id]
+        """初日の占い。人狼でも本人でもない人をランダムに選ぶ(番犬は「人狼」と見えるので除く)。"""
+        pool = [p for p in self.alive_players() if p.role not in ATTACKERS and p.role != "番犬"
+                and p.user_id != seer_id]
         return random.choice(pool) if pool else None
 
     def resolve_night(self) -> NightResult:
@@ -350,20 +371,32 @@ class Game:
         elif pool:
             attack = random.choice(pool)
         victim = None if attack is None or attack == self.guard_target else attack
+        # 番犬が生きている間、その飼い主は人狼の襲撃から守られる
+        guarded = {p.owner for p in self.alive_players()
+                   if p.role == "番犬" and p.owner is not None and self.players[p.owner].alive}
+        if victim is not None and victim in guarded:
+            victim = None
+        dog_victim = None
+        for p in self.alive_players():
+            if p.role == "番犬" and p.owner is not None and self.dog_bite.get(p.user_id) == p.owner \
+                    and self.players[p.owner].alive and p.owner != self.guard_target and dog_victim is None:
+                dog_victim = p.owner
         greedy = self.greedy_target
         greedy_victim = None
         if greedy is not None and greedy != self.guard_target and greedy != victim:
             greedy_victim = greedy
         gj = (attack is not None and attack == self.guard_target) or (greedy is not None and greedy == self.guard_target)
         return NightResult(attack, self.guard_target, victim, self.divine,
-                           greedy_target=greedy, greedy_victim=greedy_victim, gj=gj, skipped=skipped)
+                           greedy_target=greedy, greedy_victim=greedy_victim, gj=gj, skipped=skipped,
+                           dog_victim=dog_victim)
 
     def apply_night(self, res: NightResult) -> None:
         """夜の結果を記録する(襲撃成功・GJ・夜を越えた回数)。死亡の処理は呼び出し側。"""
-        if res.victims:
+        attack_count = len([v for v in (res.victim, res.greedy_victim) if v is not None])
+        if attack_count:
             for p in self.alive_players():
                 if p.role in ATTACKERS:
-                    p.kills += len(res.victims)
+                    p.kills += attack_count
         if res.gj and self.guard_actor is not None:
             self.players[self.guard_actor].gj += 1
         for p in self.alive_players():

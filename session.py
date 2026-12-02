@@ -12,7 +12,7 @@ import discord
 import config as C
 import points
 import wordwolf
-from game import MIN_PLAYERS, PEACE_VOTE, RESULT_LABEL, Game, Mode, Phase
+from game import MIN_PLAYERS, NO_BITE, PEACE_VOTE, RESULT_LABEL, Game, Mode, Phase
 from handlers import Handlers
 import note_rules as NR
 from roles import ATTACKERS, ROLES, SURVEY_ROLES, WOLF_CHAT_ROLES
@@ -299,6 +299,8 @@ class Session(Handlers):
         self.payers = {uid for uid in g.players if self.store.balance(self.guild.id, uid) >= fee}
         for uid in self.payers:
             self.store.add(self.guild.id, uid, -fee)
+        for uid in g.players:                                   # ランキング用: 今シーズンに参加した人
+            self.store.mark_played(self.guild.id, uid)
         if self.lobby_message:
             with contextlib.suppress(discord.HTTPException):
                 await self.lobby_message.edit(view=None)
@@ -512,6 +514,8 @@ class Session(Handlers):
             desc = "襲撃はありません。"
             desc += ("盟約者は、「夜の行動」から盟約先を選んでください。" if any(
                 a == "pact" for a in actors.values()) else "")
+            desc += ("番犬は、「夜の行動」から飼い主を選んでください。" if any(
+                a == "dog_owner" for a in actors.values()) else "")
             desc += ("占い師は、「夜の行動」から占う相手を選んでください。" if choose else
                      "占い師には、ランダムな「人間」が1人伝えられます。")
             msg = await self.announce(discord.Embed(
@@ -526,7 +530,7 @@ class Session(Handlers):
                 targets = g.night_targets(uid, actors[uid])
                 if not targets:
                     continue
-                t = random.choice(targets).user_id
+                t = NO_BITE if actors[uid] == "dog_bite" else random.choice(targets).user_id
                 r = g.record_night_action(uid, actors[uid], t)
                 if actors[uid] == "divine":
                     self.seer_results.setdefault(uid, []).append(
@@ -604,7 +608,7 @@ class Session(Handlers):
         for uid in list(self.pending_night):           # 時間切れの行動は、ランダム
             targets = g.night_targets(uid, actors[uid])
             if targets:
-                t = random.choice(targets).user_id
+                t = NO_BITE if actors[uid] == "dog_bite" else random.choice(targets).user_id
                 r = g.record_night_action(uid, actors[uid], t)
                 if actors[uid] == "divine":
                     self.seer_results.setdefault(uid, []).append(

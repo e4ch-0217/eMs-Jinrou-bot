@@ -7,7 +7,7 @@ import discord
 
 import config as C
 import note_rules as NR
-from game import NO_ATTACK, PEACE_VOTE, RESULT_LABEL, Mode, Phase
+from game import NO_ATTACK, NO_BITE, PEACE_VOTE, RESULT_LABEL, Mode, Phase
 from roles import ATTACKERS, NOTE_ONLY_ROLES, ROLES, SURVEY_ROLES, WOLF_CHAT_ROLES, WOLF_SIDE_CO
 from views import ConfirmCOView, ConfirmGreedyView, ConfirmLeaveView, NoteModal, PickView, ResultView
 
@@ -119,10 +119,12 @@ class Handlers:
                 return
             act = actors[uid]
             title = {"attack": "襲撃する相手", "divine": "占う相手", "guard": "護衛する相手",
-                     "pact": "盟約先"}[act]
+                     "pact": "盟約先", "dog_owner": "飼い主", "dog_bite": "かみ殺す相手"}[act]
             targets = [(t.user_id, t.name) for t in g.night_targets(uid, act)]
             if act == "attack" and g.skip_available():
                 targets.append((NO_ATTACK, "襲撃しない"))
+            if act == "dog_bite":
+                targets.append((NO_BITE, "かみ殺さない"))
             if not targets:
                 await deny(interaction, "選べる相手がいません。")
                 return
@@ -141,6 +143,11 @@ class Handlers:
                     role = ROLES[g.players[target].role].name
                     text = (f"🤝 **{name}** を盟約先に選びました。\n"
                             f"盟約先の役職は **{role}** です。今から、盟約先の陣営({'村人陣営' if g.team_of(g.players[uid]) == 'village' else '人狼陣営'})で動きます。")
+                elif act == "dog_owner":
+                    text = f"🐕 **{name}** を飼い主に選びました。(飼い主には知らされません)"
+                elif act == "dog_bite":
+                    text = ("🐕 かみ殺しません。" if target == NO_BITE
+                            else f"🐕 **{name}** をかみ殺すことにしました。")
                 elif target == NO_ATTACK:
                     text = "🌙 **襲撃しない** を選びました。"
                 else:

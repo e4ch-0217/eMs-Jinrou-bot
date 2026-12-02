@@ -21,7 +21,7 @@ def set_roles(g, roles):
 
 
 def test_extra_roles_defined():
-    assert set(EXTRA_ROLES) == {"狂信者", "囁き狂人", "共有者", "囁き共有者", "大狼", "静かな人狼", "強欲な人狼", "平和主義者", "猫又", "盟約者", "賢狼", "能ある人狼"}
+    assert set(EXTRA_ROLES) == {"狂信者", "囁き狂人", "共有者", "囁き共有者", "大狼", "静かな人狼", "強欲な人狼", "平和主義者", "猫又", "盟約者", "番犬", "賢狼", "能ある人狼"}
     assert all(ROLES[r].extra for r in EXTRA_ROLES)
     assert ROLES["大狼"].team == "wolf" and ROLES["大狼"].seen_as == "人間"
     assert ROLES["狂信者"].team == "wolf" and ROLES["狂信者"].seen_as == "人間"
