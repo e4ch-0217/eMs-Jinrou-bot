@@ -326,34 +326,105 @@ async def pt_command(interaction: discord.Interaction):
     await interaction.response.send_message(f"💰 残高: **{bal}pt**", ephemeral=True)
 
 
+# ---------- ランキング ----------
+def season_label(name: str | None, season_id: int) -> str:
+    return name or f"名前なし(#{season_id})"
+
+
+def ranking_lines(rows: list[tuple[int, int]]) -> str:
+    return "\n".join(f"{i}位 <@{uid}> — **{bal}pt**" for i, (uid, bal) in enumerate(rows, 1)) \
+        or "まだ誰も参加していません。"
+
+
+class SeasonSelect(discord.ui.Select):
+    """過去のシーズンを一覧から選ぶ。結果は、押した人にだけ見える。"""
+
+    def __init__(self, seasons):
+        options = [discord.SelectOption(label=season_label(n, i)[:100], value=str(i), description=c[:100])
+                   for i, n, c in seasons[:25]]
+        super().__init__(placeholder="見たいシーズンを選んでください", options=options)
+
+    async def callback(self, interaction: discord.Interaction):
+        sid = int(self.values[0])
+        rows = client.store.past_ranking(interaction.guild_id, sid) or []
+        seasons = {i: (n, c) for i, n, c in client.store.past_seasons(interaction.guild_id)}
+        name, created = seasons.get(sid, (None, ""))
+        embed = discord.Embed(
+            title=f"🏆 過去のランキング(「{season_label(name, sid)}」)",
+            description=f"終わった日時: {created}\n" + ranking_lines(rows[:10]), color=discord.Color.gold())
+        await interaction.response.edit_message(embed=embed, view=None)
+
+
+class SeasonPickView(discord.ui.View):
+    def __init__(self, seasons):
+        super().__init__(timeout=300)
+        self.add_item(SeasonSelect(seasons))
+
+
+class RankingView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=600)
+
+    @discord.ui.button(label="自分の順位", style=discord.ButtonStyle.primary)
+    async def mine(self, interaction: discord.Interaction, button: discord.ui.Button):
+        store, gid = client.store, interaction.guild_id
+        bal, rank = store.standing(gid, interaction.user.id)
+        if rank is None:
+            text = f"今シーズンはまだゲームに参加していないので、ランキングには入りません。\n今のポイント: **{bal}pt**"
+        else:
+            total = len(store.ranking(gid, 10**9))
+            text = f"今シーズンの順位: **{rank}位**({total}人中)\n今のポイント: **{bal}pt**"
+        await interaction.response.send_message(text, ephemeral=True)
+
+    @discord.ui.button(label="他のシーズン", style=discord.ButtonStyle.secondary)
+    async def others(self, interaction: discord.Interaction, button: discord.ui.Button):
+        seasons = client.store.past_seasons(interaction.guild_id)
+        if not seasons:
+            await interaction.response.send_message("まだ過去のシーズンはありません。", ephemeral=True)
+            return
+        await interaction.response.send_message("見たいシーズンを選んでください。", view=SeasonPickView(seasons), ephemeral=True)
+
+
+@jinro.command(name="ranking", description="今シーズンのポイントの上位10人を表示します(参加した人だけ)")
+async def ranking_command(interaction: discord.Interaction):
+    store, gid = client.store, interaction.guild_id
+    name = store.season_name(gid) or "名前未設定"
+    embed = discord.Embed(title=f"🏆 ランキング(今シーズン「{name}」)",
+                          description=ranking_lines(store.ranking(gid, 10)), color=discord.Color.gold())
+    embed.set_footer(text="まだ参加していない人は、ランキングに入りません。")
+    await interaction.response.send_message(embed=embed, view=RankingView())
+
+
 season = app_commands.Group(name="season", description="シーズン(ポイントのリセット)", guild_only=True)
 
 
 class SeasonConfirmView(discord.ui.View):
     """記録を残さないリセットの、最後の確認。"""
 
-    def __init__(self, guild_id: int):
+    def __init__(self, guild_id: int, name: str):
         super().__init__(timeout=60)
         self.guild_id = guild_id
+        self.name = name
 
     @discord.ui.button(label="はい、記録を残さずにリセット", style=discord.ButtonStyle.danger)
     async def yes(self, interaction: discord.Interaction, button: discord.ui.Button):
-        n = client.store.reset_season(self.guild_id, record=False)
+        n = client.store.reset_season(self.guild_id, record=False, new_name=self.name)
         await interaction.response.edit_message(
             content=f"✅ リセットしました(記録は残していません)。対象: {n}人 → 2000pt", view=None)
+        await interaction.channel.send(f"🎉 新シーズン「{self.name}」開幕! 全員 2000pt からスタートします。")
 
     @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
     async def no(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.edit_message(content="リセットをやめました。", view=None)
 
 
-@season.command(name="reset", description="全員のポイントを2000ptに戻します(サーバー管理者のみ)")
-@app_commands.describe(record="リセット前のランキングを残すか")
+@season.command(name="reset", description="新しいシーズンを始めます。全員のポイントを2000ptに戻します(サーバー管理者のみ)")
+@app_commands.describe(name="新しいシーズンの名前(必須)", record="リセット前のランキングを残すか")
 @app_commands.choices(record=[
     app_commands.Choice(name="記録を残す", value="yes"),
     app_commands.Choice(name="記録を残さない(テスト用)", value="no"),
 ])
-async def season_reset(interaction: discord.Interaction, record: app_commands.Choice[str]):
+async def season_reset(interaction: discord.Interaction, name: str, record: app_commands.Choice[str]):
     if not interaction.user.guild_permissions.manage_guild:
         await interaction.response.send_message("サーバー管理者だけが実行できます。", ephemeral=True)
         return
@@ -361,13 +432,39 @@ async def season_reset(interaction: discord.Interaction, record: app_commands.Ch
         await interaction.response.send_message(
             "ゲームの準備中・進行中は、リセットできません。終わってから実行してください。", ephemeral=True)
         return
+    name = name.strip()
+    if not name or len(name) > 30:
+        await interaction.response.send_message("シーズン名は1〜30文字で入力してください。", ephemeral=True)
+        return
     if record.value == "no":
         await interaction.response.send_message(
-            "⚠️ **記録を残さずに**リセットします。今のランキングは消えて、元に戻せません。本当によいですか?",
-            view=SeasonConfirmView(interaction.guild_id), ephemeral=True)
+            f"⚠️ **記録を残さずに**リセットして、新シーズン「{name}」を始めます。今のランキングは消えて、元に戻せません。本当によいですか?",
+            view=SeasonConfirmView(interaction.guild_id, name), ephemeral=True)
         return
-    n = client.store.reset_season(interaction.guild_id, record=True)
+    n = client.store.reset_season(interaction.guild_id, record=True, new_name=name)
     await interaction.response.send_message(f"✅ リセットしました(記録を残しました)。対象: {n}人 → 2000pt")
+    await interaction.channel.send(f"🎉 新シーズン「{name}」開幕! 全員 2000pt からスタートします。")
+
+
+@season.command(name="exclude", description="ランキングに入れない人を設定します(もう一度押すと解除・サーバー管理者のみ)")
+@app_commands.describe(user="ランキングから外す人(サブ垢など)")
+async def season_exclude(interaction: discord.Interaction, user: discord.Member):
+    if not interaction.user.guild_permissions.manage_guild:
+        await interaction.response.send_message("サーバー管理者だけが実行できます。", ephemeral=True)
+        return
+    now = client.store.toggle_excluded(interaction.guild_id, user.id)
+    if now:
+        text = f"🚫 {user.mention} をランキングから外しました。(もう一度押すと戻ります)"
+    else:
+        text = f"✅ {user.mention} をランキングに戻しました。"
+    await interaction.response.send_message(text, ephemeral=True)
+
+
+@season.command(name="excluded", description="ランキングから外している人を表示します(結果は、実行した人だけに見えます)")
+async def season_excluded(interaction: discord.Interaction):
+    ids = client.store.excluded_ids(interaction.guild_id)
+    text = "ランキングから外している人: " + "、".join(f"<@{u}>" for u in ids) if ids else "ランキングから外している人は、いません。"
+    await interaction.response.send_message(text, ephemeral=True)
 
 
 client.tree.add_command(season)
