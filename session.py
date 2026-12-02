@@ -195,6 +195,16 @@ class Session(Handlers):
             with contextlib.suppress(discord.HTTPException):
                 await self.heaven.send(text)
 
+    def status_text(self) -> str:
+        """天国に出す、全員の役職・CO・生死の一覧。"""
+        g = self.game
+        lines = []
+        for uid, p in g.players.items():
+            co = f"CO: {g.co[uid]}" if uid in g.co else "COなし"
+            state = "生存" if p.alive else "💀死亡"
+            lines.append(f"・{p.name} — {p.role} / {co} / {state}")
+        return "\n".join(lines) or "(参加者なし)"
+
     async def to_heaven_embed(self, embed: discord.Embed) -> None:
         if self.heaven:
             with contextlib.suppress(discord.HTTPException):
@@ -709,6 +719,9 @@ class Session(Handlers):
                     "、".join(g.players[u].name for u in gone)
         await self.announce(discord.Embed(
             title=f"☀️ {g.day}日目の朝", description=desc, color=discord.Color.gold()))
+        roles = "\n".join(f"{p.name}: {p.role}" for p in g.players.values())   # 天国だけに、全員の役職を出す
+        await self.to_heaven_embed(discord.Embed(
+            title=f"🗂️ {g.day}日目の朝の役職一覧", description=roles, color=discord.Color.light_grey()))
         if victims:
             if silenced or not g.victim_will:
                 await asyncio.sleep(C.MORNING_SECONDS)    # 遺言なしのとき、発表を読む間
@@ -736,6 +749,8 @@ class Session(Handlers):
         for uid in list(self.absent):                     # 戻った・死んだ人の記録は消す
             if not g.players[uid].alive:
                 self.absent.pop(uid, None)
+        await self.to_heaven_embed(discord.Embed(
+            title=f"📋 {g.day}日目の朝の状況(全員)", description=self.status_text(), color=discord.Color.blurple()))
         if gone:
             await self.check_outcome()
 
@@ -792,6 +807,7 @@ class Session(Handlers):
             if not warned and deadline - loop.time() <= 30:
                 warned = True
                 await self.channel.send("⏰ 議論の終わりまで、あと30秒です。")
+                await self.to_heaven("⏰ 議論の終わりまで、あと30秒です。")
             await asyncio.sleep(1)
         await self.announce(discord.Embed(
             title="⌛ 議論が終了しました", description="まもなく投票が始まります。", color=discord.Color.red()))
@@ -826,10 +842,11 @@ class Session(Handlers):
         summary = "、".join(f"{g.players[c].name} {counts.get(c, 0)}票" for c in candidates)
         if peace_ok:
             summary += f"、誰も追放しない {peace_votes}票"
-        await self.channel.send(embed=discord.Embed(
+        await self.announce(discord.Embed(
             title="📊 投票結果", description=f"**{summary}**", color=discord.Color.red()))
         if peace_ok and g.peace_wins(counts, peace_votes):
             await self.channel.send("🕊️ 「誰も追放しない」がいちばん多いので、今日は誰も処刑されません。")
+            await self.to_heaven("🕊️ 「誰も追放しない」がいちばん多いので、今日は誰も処刑されません。")
             return None
         if len(leaders) > 1:
             leaders = await self.tie_break(leaders)
