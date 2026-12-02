@@ -690,9 +690,11 @@ class Session(Handlers):
         names = "、".join(f"**{g.players[v].name}**" for v in victims)
         if victims and silenced:
             desc = f"昨夜、{names} が襲撃されました。\n🤫 静かな人狼がいるため、遺言はありません。"
-        elif victims:
+        elif victims and self.game.victim_will:
             desc = (f"昨夜、{names} が襲撃されました。\n"
                     f"({C.VICTIM_WILL_SECONDS}秒ずつ、進行に関係ないことだけ話せます)")
+        elif victims:
+            desc = f"昨夜、{names} が襲撃されました。"
         else:
             desc = "昨夜は誰も犠牲になりませんでした。"
         # 猫又の道連れは、この朝の発表に一緒に出す
@@ -708,12 +710,13 @@ class Session(Handlers):
         await self.announce(discord.Embed(
             title=f"☀️ {g.day}日目の朝", description=desc, color=discord.Color.gold()))
         if victims:
-            if silenced:
+            if silenced or not g.victim_will:
                 await asyncio.sleep(C.MORNING_SECONDS)    # 遺言なしのとき、発表を読む間
             else:
-                for v in victims:                         # 襲撃された人が、順に遺言
+                for v in victims:                         # 襲撃された人が、順に遺言(核心を突く結果は言わないお願い)
                     if g.players[v].alive:
-                        await self.speak(v, C.VICTIM_WILL_SECONDS, after="silent")
+                        await self.speak(v, C.VICTIM_WILL_SECONDS, after="silent",
+                                         prompt="遺言があればどうぞ(占い結果など、核心を突く情報は言わないでください)")
             for v in victims:
                 if g.players[v].alive:
                     await self.kill(v)
@@ -903,7 +906,7 @@ class Session(Handlers):
 
     async def executed_will(self, uid: int) -> None:
         g = self.game
-        await self.speak(uid, C.EXECUTED_WILL_SECONDS)
+        await self.speak(uid, C.EXECUTED_WILL_SECONDS, after="silent")
         g.record_execution(uid)
         label = RESULT_LABEL[ROLES[g.players[uid].role].seen_as]
         self.medium_text = f"👻 処刑された **{g.players[uid].name}** は **{label}** でした。"
@@ -913,6 +916,12 @@ class Session(Handlers):
         if target is not None:
             await self.channel.send(f"🐱 猫又 **{g.players[uid].name}** の道連れで、**{g.players[target].name}** も死亡しました。")
         await self.nekomata_follow(uid, target)
+        await self.announce(discord.Embed(
+            title="😆 遺言リアクション",
+            description=f"{C.REACTION_SECONDS}秒の間、生きている人は話せます(笑い声などでどうぞ)。",
+            color=discord.Color.light_grey()))
+        await self.apply_voice("day")
+        await asyncio.sleep(C.REACTION_SECONDS)
 
     # ================================================================
     # 突然死(VCから戻らない)

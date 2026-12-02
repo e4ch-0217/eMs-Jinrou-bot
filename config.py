@@ -6,6 +6,7 @@ NIGHT_SECONDS = 60           # 夜の行動(人狼の相談もこの間)
 RESULT_DELAY = 5             # 夜の結果が出てから夜明けまで
 MORNING_SECONDS = 5          # 朝の犠牲者の説明(遺言がないときの間)
 VICTIM_WILL_SECONDS = 10     # 襲撃された人の遺言(進行に関係ないことのみ)
+REACTION_SECONDS = 3            # 処刑のあとの遺言リアクション(全員が話せる。笑い声など)
 EXECUTED_WILL_SECONDS = 30   # 処刑された人の遺言(「意見終了」で早く終えられる)
 
 DISCUSSION_PER_PLAYER = 40   # 議論: 残り1人あたり。30秒単位に切り上げる

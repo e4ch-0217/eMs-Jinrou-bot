@@ -96,6 +96,7 @@ class Game:
         self.new_pacts: list[int] = []             # 今夜、盟約を結んだ盟約者(チャンネル作成用)
         self.words: dict[int, str] = {}            # ワードウルフ: 人ごとのお題
         # ゲームごとの設定(/jinro options で、募集中だけ変えられる。次のゲームでは初期値に戻る)
+        self.victim_will = True                    # 襲撃された人が遺言をするか(初期値はする)
         self.allow_consecutive_guard = False       # 連続ガードを許可するか(初期値は禁止)
         self.first_night_divine = "random"         # 初日の占い: "random"(ランダムな白を伝える) / "choose"(占う相手を選ぶ)
 

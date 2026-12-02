@@ -339,6 +339,7 @@ def options_text(game) -> str:
     return ("⚙️ **現在の設定**(このゲームだけに有効)\n"
             f"・連続ガード: {guard}\n"
             f"・初日の占い: {divine}\n"
+            f"・襲撃時の遺言: {'あり' if game.victim_will else 'なし'}\n"
             f"・役職構成(合計{total}人): {comp}\n"
             f"・モード: {game.preview_mode().value}")
 
@@ -391,6 +392,11 @@ class SettingView(discord.ui.View):
             style=discord.ButtonStyle.secondary)
         divine.callback = self._toggle_divine
         self.add_item(divine)
+        will = discord.ui.Button(
+            label=f"襲撃時の遺言: {'あり' if g.victim_will else 'なし'}を切り替え",
+            style=discord.ButtonStyle.secondary)
+        will.callback = self._toggle_will
+        self.add_item(will)
         comp = discord.ui.Button(label="役職構成を入力", style=discord.ButtonStyle.primary, emoji="🎭")
         comp.callback = self._open_composition
         self.add_item(comp)
@@ -426,6 +432,13 @@ class SettingView(discord.ui.View):
         g = self.session.game
         g.first_night_divine = "random" if g.first_night_divine == "choose" else "choose"
         await self._refresh(interaction, "初日の占いを変えました。")
+
+    async def _toggle_will(self, interaction: discord.Interaction):
+        if not await self._check(interaction):
+            return
+        g = self.session.game
+        g.victim_will = not g.victim_will
+        await self._refresh(interaction, "襲撃時の遺言を変えました。")
 
     async def _open_composition(self, interaction: discord.Interaction):
         if not await self._check(interaction):
