@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 
 import discord
 
@@ -271,7 +272,16 @@ class ConfirmVoteView(discord.ui.View):
 
     @discord.ui.button(label="投票先を確定", style=discord.ButtonStyle.danger, emoji="🗳️")
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self.session.open_vote_menu(interaction, self.voter)
+        try:
+            await self.session.open_vote_menu(interaction, self.voter)
+        except Exception:
+            logging.exception("投票先の確定でエラーが起きました(voter=%s)", self.voter)
+            text = "⚠️ 投票先を出せませんでした。botの管理者に知らせてください。"
+            with contextlib.suppress(discord.HTTPException):
+                if interaction.response.is_done():
+                    await interaction.followup.send(text, ephemeral=True)
+                else:
+                    await interaction.response.send_message(text, ephemeral=True)
 
 
 class SpeakEndView(discord.ui.View):
@@ -325,10 +335,11 @@ def options_text(game) -> str:
     comp = game.composition_label() if game.custom_composition else "自動(人数に合わせる)"
     guard = "許可" if game.allow_consecutive_guard else "禁止(前の夜に守った人は、次の夜に選べません)"
     divine = "占う相手を選ぶ" if game.first_night_divine == "choose" else "ランダムな「人間」を1人伝える"
+    total = composition_total(game.composition())
     return ("⚙️ **現在の設定**(このゲームだけに有効)\n"
             f"・連続ガード: {guard}\n"
             f"・初日の占い: {divine}\n"
-            f"・役職構成: {comp}\n"
+            f"・役職構成(合計{total}人): {comp}\n"
             f"・モード: {game.preview_mode().value}")
 
 
